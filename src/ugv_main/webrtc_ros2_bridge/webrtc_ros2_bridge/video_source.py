@@ -17,6 +17,13 @@ except ImportError:
     NUMPY_AVAILABLE = False
 
 try:
+    from sensor_msgs.msg import Image as RosImage
+    from sensor_msgs.msg import CompressedImage as RosCompressedImage
+    ROS_MSGS_AVAILABLE = True
+except Exception:
+    ROS_MSGS_AVAILABLE = False
+
+try:
     from av import VideoFrame
     AV_AVAILABLE = True
 except ImportError:
@@ -335,3 +342,166 @@ def create_test_pattern(width=640, height=480):
         frame[:, x_start:x_end] = color
 
     return frame
+
+
+class RosImageVideoSource:
+    """Capture video frames from a ROS 2 image topic.
+
+    Supports both `sensor_msgs/msg/Image` and `sensor_msgs/msg/CompressedImage`.
+    This is useful for simulation (e.g., TurtleBot3 in Gazebo) where there is no
+    `/dev/video0` camera device.
+    """
+
+    def __init__(
+        self,
+        node,
+        image_topic="/camera/image_raw",
+        compressed=False,
+        width=640,
+        height=480,
+        fps=30,
+        add_timestamp=True,
+        logger=None,
+    ):
+        self._node = node
+        self._image_topic = image_topic
+        self._compressed = compressed
+        self._width = width
+        self._height = height
+        self._fps = fps
+        self._add_timestamp = add_timestamp
+        self._logger = logger
+
+        self._subscription = None
+        self._running = False
+        self._latest_bgr = None
+        self._lock = threading.Lock()
+        self._warned_encoding = set()
+
+        if not ROS_MSGS_AVAILABLE and self._logger:
+            self._logger.error("sensor_msgs not available; cannot subscribe to ROS image topics")
+        if not NUMPY_AVAILABLE and self._logger:
+            self._logger.error("numpy not available; cannot decode ROS image messages")
+
+    def start(self):
+        if self._running:
+            return True
+        if not ROS_MSGS_AVAILABLE or not NUMPY_AVAILABLE:
+            return False
+
+        try:
+            msg_type = RosCompressedImage if self._compressed else RosImage
+            self._subscription = self._node.create_subscription(
+                msg_type,
+                self._image_topic,
+                self._on_msg,
+                10,
+            )
+            self._running = True
+            if self._logger:
+                self._logger.info(
+                    f"ROS video source started: topic={self._image_topic} type={'CompressedImage' if self._compressed else 'Image'}"
+                )
+            return True
+        except Exception as exc:
+            if self._logger:
+                self._logger.error(f"Failed to subscribe to image topic '{self._image_topic}': {exc}")
+            return False
+
+    def stop(self):
+        self._running = False
+        if self._subscription is not None:
+            try:
+                self._node.destroy_subscription(self._subscription)
+            except Exception:
+                pass
+            self._subscription = None
+
+    @property
+    def is_running(self):
+        return self._running
+
+    @property
+    def fps(self):
+        return self._fps
+
+    @property
+    def width(self):
+        return self._width
+
+    @property
+    def height(self):
+        return self._height
+
+    def _on_msg(self, msg):
+        if not NUMPY_AVAILABLE:
+            return
+        try:
+            if self._compressed:
+                if not CV2_AVAILABLE:
+                    if self._logger:
+                        self._logger.error("OpenCV not available; cannot decode CompressedImage")
+                    return
+                data = np.frombuffer(msg.data, dtype=np.uint8)
+                bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
+                if bgr is None:
+                    return
+            else:
+                # Handle the most common encodings without cv_bridge
+                encoding = (msg.encoding or "").lower()
+                height = int(msg.height)
+                width = int(msg.width)
+
+                if encoding in ("rgb8", "bgr8"):
+                    channels = 3
+                    arr = np.frombuffer(msg.data, dtype=np.uint8)
+                    bgr = arr.reshape((height, width, channels))
+                    if encoding == "rgb8" and CV2_AVAILABLE:
+                        bgr = cv2.cvtColor(bgr, cv2.COLOR_RGB2BGR)
+                    elif encoding == "rgb8" and not CV2_AVAILABLE:
+                        # Manual RGB->BGR swap
+                        bgr = bgr[:, :, ::-1]
+                elif encoding == "mono8":
+                    arr = np.frombuffer(msg.data, dtype=np.uint8)
+                    gray = arr.reshape((height, width))
+                    if CV2_AVAILABLE:
+                        bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+                    else:
+                        bgr = np.repeat(gray[:, :, None], 3, axis=2)
+                else:
+                    if encoding not in self._warned_encoding and self._logger:
+                        self._warned_encoding.add(encoding)
+                        self._logger.warning(
+                            f"Unsupported Image encoding '{msg.encoding}'. Use /compressed or publish rgb8/bgr8/mono8."
+                        )
+                    return
+
+            # Resize to configured output dimensions if needed
+            if CV2_AVAILABLE and (bgr.shape[1] != self._width or bgr.shape[0] != self._height):
+                bgr = cv2.resize(bgr, (self._width, self._height), interpolation=cv2.INTER_AREA)
+
+            if self._add_timestamp and CV2_AVAILABLE:
+                # Reuse existing overlay implementation
+                bgr = VideoSource._add_timestamp_overlay(self, bgr)
+
+            with self._lock:
+                self._latest_bgr = bgr
+
+        except Exception as exc:
+            if self._logger:
+                self._logger.debug(f"Error processing image message: {exc}")
+
+    def get_frame(self):
+        with self._lock:
+            if self._latest_bgr is None:
+                return None
+            return self._latest_bgr.copy()
+
+    def get_frame_rgb(self):
+        frame = self.get_frame()
+        if frame is None:
+            return None
+        if CV2_AVAILABLE:
+            return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        # Manual BGR->RGB swap
+        return frame[:, :, ::-1]

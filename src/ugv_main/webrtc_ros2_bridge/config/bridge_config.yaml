@@ -1,5 +1,15 @@
 video:
+  # Video source options:
+  # - source: "v4l" (default) uses OpenCV VideoCapture on /dev/video*
+  # - source: "ros" uses a ROS 2 image topic (recommended for sim like TurtleBot3/Gazebo)
+  source: "ros"
   device: "/dev/video0"
+  # When source is "ros":
+  # image_topic: "/camera/picam/image_raw" (TurtleBot3 Gazebo Classic waffle_pi)
+  #          or: "/camera/image_raw" (other robots / setups)
+  # transport: "raw" or "compressed" (compressed uses sensor_msgs/CompressedImage)
+  image_topic: "/camera/picam/image_raw"
+  transport: "raw"
   width: 640
   height: 480
   fps: 30

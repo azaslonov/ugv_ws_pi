@@ -19,7 +19,7 @@ from .cloudflare_calls import CloudflareCallsClient
 from .signaling_client import SignalingClient
 from .rosbridge_proxy import IntegratedSignalingClient
 from .sfu_manager import SFUManager
-from .video_source import VideoSource
+from .video_source import VideoSource, RosImageVideoSource
 
 
 class WebRTCBridgeNode(Node):
@@ -65,13 +65,32 @@ class WebRTCBridgeNode(Node):
         self.get_logger().info(f"Cloudflare config: app_id={'***' if cloudflare_config.get('app_id') else '(not set)'}")
         
         if cloudflare_config.get("app_id"):
-             self._video_source = VideoSource(
-                device=video_config.get("device", "/dev/video0"),
-                width=video_config.get("width", 640),
-                height=video_config.get("height", 480),
-                fps=video_config.get("fps", 30),
-                logger=self.get_logger()
-            )
+            source_type = (video_config.get("source") or "v4l").lower()
+
+            if source_type in ("ros", "ros_topic", "ros-image", "ros_image"):
+                image_topic = video_config.get("image_topic", "/camera/image_raw")
+                transport = (video_config.get("transport") or "raw").lower()
+                compressed = transport == "compressed" or str(image_topic).endswith("/compressed")
+                self._video_source = RosImageVideoSource(
+                    node=self,
+                    image_topic=image_topic,
+                    compressed=compressed,
+                    width=video_config.get("width", 640),
+                    height=video_config.get("height", 480),
+                    fps=video_config.get("fps", 30),
+                    logger=self.get_logger(),
+                )
+                self.get_logger().info(
+                    f"Using ROS image topic for video: topic={image_topic} transport={'compressed' if compressed else 'raw'}"
+                )
+            else:
+                self._video_source = VideoSource(
+                    device=video_config.get("device", "/dev/video0"),
+                    width=video_config.get("width", 640),
+                    height=video_config.get("height", 480),
+                    fps=video_config.get("fps", 30),
+                    logger=self.get_logger(),
+                )
 
         # Initialize Cloudflare Calls Client
         self._calls_client = None

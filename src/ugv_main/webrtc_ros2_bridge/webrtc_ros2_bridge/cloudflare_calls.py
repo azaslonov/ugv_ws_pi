@@ -1,6 +1,16 @@
-import aiohttp
 import logging
 import json
+
+try:
+    import aiohttp
+except ModuleNotFoundError as exc:
+    raise ModuleNotFoundError(
+        "Missing Python dependency 'aiohttp'.\n"
+        "Install it in the robot/container environment, then relaunch. For example:\n"
+        "  python3 -m pip install aiohttp\n"
+        "Or install the repo's full Python deps:\n"
+        "  python3 -m pip install -r requirements.txt\n"
+    ) from exc
 
 class CloudflareCallsClient:
     """Client for Cloudflare Realtime (Calls) SFU API.
